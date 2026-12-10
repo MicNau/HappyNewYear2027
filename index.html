@@ -1,0 +1,237 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no">
+<title>Кот и ёлка</title>
+<style>
+  html, body { margin: 0; height: 100%; background: #1b1210; overflow: hidden;
+    -webkit-tap-highlight-color: transparent; user-select: none; -webkit-user-select: none; }
+  body { position: relative; touch-action: manipulation; }
+  /* Stage keeps the backgrounds' 9:16 so every cqw position lines up with the room.
+     Tall phones: cover (sides cropped). Wide screens: contain. */
+  /* centered explicitly: an oversized grid/flex item would hug the left edge */
+  #stage { --w: 56.25dvh; position: absolute; left: 50%; top: 50%; overflow: hidden; cursor: pointer;
+    width: var(--w); height: calc(var(--w) * 16 / 9);
+    margin: calc(var(--w) * -8 / 9) 0 0 calc(var(--w) / -2); container-type: inline-size; }
+  @media (max-aspect-ratio: 3/4) { #stage { --w: max(100vw, 56.25dvh); } }
+  #stage img { position: absolute; display: block; pointer-events: none; -webkit-user-drag: none; }
+  .bg { inset: 0; width: 100%; height: 100%; transition: opacity .25s; }
+  .hide { opacity: 0; }
+  .gone { display: none !important; }
+
+  /* All sizes in cqw (1cqw = 1% of stage width; stage height = 177.8cqw).
+     Scales are matched: tree length 116.5cqw, cat face 13.5cqw in every frame. */
+  #tree   { z-index: 2; left: -22cqw; top: 40cqw; width: 76cqw; }
+  #tilt   { z-index: 2; left: -14.1cqw; top: 45.2cqw; width: 92.7cqw; transform-origin: 32.5% 93.3%; }
+  #fallen { z-index: 2; left: -11cqw; top: 104cqw; width: 155cqw; } /* drawn slimmer than the upright tree, so scaled up 1.25× */
+  #cat    { z-index: 1; }            /* always behind the tree, even mid-jump */
+  #cat.crouch { animation: wiggle .22s ease-in-out infinite alternate; transform-origin: 60% 100%; }
+  #book   { z-index: 4; left: 63cqw; top: 11cqw; width: 30cqw; filter: drop-shadow(0 1.5cqw 1.5cqw rgba(0,0,0,.6)); }
+
+  @keyframes wiggle { from { transform: translateX(-.6cqw) scaleY(1); } to { transform: translateX(.6cqw) scaleY(.96); } }
+
+  #msg { position: absolute; z-index: 5; left: 0; right: 0; top: 34%; text-align: center; pointer-events: none;
+    font: 700 9cqw/1.1 Georgia, "Times New Roman", serif; color: #fff4d6;
+    text-shadow: 0 .4cqw 0 #8b1d1d, 0 0 4cqw rgba(0,0,0,.6); padding: 0 14%;
+    opacity: 0; transform: scale(.6); transition: opacity .4s, transform .5s cubic-bezier(.2,1.6,.4,1); }
+  #msg.show { opacity: 1; transform: scale(1); }
+  #msg small { display: block; margin-top: 4cqw; font: 600 4.6cqw/1.3 system-ui, sans-serif; text-shadow: 0 0 2cqw #000; }
+  #hint { position: absolute; z-index: 5; left: 0; right: 0; bottom: 4%; text-align: center; pointer-events: none;
+    font: 600 4.4cqw/1.3 system-ui, sans-serif; color: #fff4d6; text-shadow: 0 0 2cqw #000; transition: opacity .3s; }
+</style>
+</head>
+<body>
+<div id="stage" role="button" aria-label="Тапните, чтобы кот прыгнул на ёлку">
+  <img class="bg" id="bgSleep" src="img/bg_sleep.jpg" alt="">
+  <img class="bg hide" id="bgAwake" src="img/bg_awake.jpg" alt="">
+  <img class="bg hide" id="bgAngry" src="img/bg_angry.jpg" alt="">
+  <img id="cat" src="img/cat_front.png" alt="">
+  <img id="tree" src="img/tree.png" alt="">
+  <img id="tilt" class="gone" src="img/tree_tilt2.png" alt="">
+  <img id="fallen" class="gone" src="img/tree_fallen.png" alt="">
+  <img id="book" class="gone" src="img/book.png" alt="">
+  <div id="msg"></div>
+  <div id="hint">Тапни, пока бабушка спит</div>
+</div>
+<script>
+const $ = id => document.getElementById(id);
+const stage = $('stage'), cat = $('cat'), tree = $('tree'), tilt = $('tilt'),
+      fallen = $('fallen'), book = $('book'), msg = $('msg'), hint = $('hint');
+const rnd = (a, b) => a + Math.random() * (b - a);
+const IMG = n => `img/${n}.png`;
+
+// Cat poses: width/left/top in cqw. Widths keep the face at 13.5cqw; feet stand on y≈136cqw.
+const POSES = {
+  front:   { src: 'cat_front',   w: 26.5, x: 55,  y: 99 },
+  look:    { src: 'cat_look',    w: 29.3, x: 54,  y: 93.3 },
+  crouch1: { src: 'cat_crouch1', w: 49,   x: 53,  y: 100.2 },
+  crouch2: { src: 'cat_crouch2', w: 47,   x: 53,  y: 103.8 },
+  jump:    { src: 'cat_jump',    w: 57.4, x: 46,  y: 84 },
+  run:     { src: 'cat_run',     w: 58.7, x: 46,  y: 111 },
+};
+const JUMP_END = { x: 5.7, y: 71.3 }; // lands where the cat hangs in tree_tilt2 (rotated upright)
+function pose(name) {
+  const p = POSES[name];
+  cat.src = IMG(p.src);
+  Object.assign(cat.style, { width: p.w + 'cqw', left: p.x + 'cqw', top: p.y + 'cqw' });
+}
+
+// preload every frame so swaps never flash
+[...Object.values(POSES).map(p => p.src), 'tree_tilt2', 'tree_fallen', 'book']
+  .forEach(n => { new Image().src = IMG(n); });
+
+// Sound via Web Audio: low latency on phones, gapless tick loop. Unlocked by the first tap.
+const SND = {};
+let actx, tickNode;
+function initAudio() {
+  if (actx) return actx.resume();
+  actx = new (window.AudioContext || window.webkitAudioContext)();
+  for (const n of ['tick', 'jingle', 'meow', 'chimes'])
+    fetch(`snd/${n}.mp3`).then(r => r.arrayBuffer()).then(b => actx.decodeAudioData(b))
+      .then(buf => { SND[n] = buf; if (n === 'tick' && (state === 'idle' || state === 'prep')) tick(true); })
+      .catch(() => {}); // no sound is not fatal
+}
+function play(name, { loop = false, volume = 1 } = {}) {
+  if (!actx || !SND[name]) return null;
+  const src = actx.createBufferSource(), gain = actx.createGain();
+  src.buffer = SND[name]; src.loop = loop; gain.gain.value = volume;
+  src.connect(gain).connect(actx.destination); src.start();
+  return src;
+}
+function tick(on) {
+  if (tickNode) { tickNode.stop(); tickNode = null; }
+  if (on) tickNode = play('tick', { loop: true, volume: .5 });
+}
+const stopAll = () => { tick(false); chimesNode?.stop(); chimesNode = null; };
+let chimesNode;
+
+let state = 'intro', awake, timers = [];
+const later = (ms, fn) => timers.push(setTimeout(fn, ms));
+const clearAll = () => { timers.forEach(clearTimeout); timers = []; };
+
+function setGranny(mode) { // sleep | awake | angry
+  $('bgAwake').classList.toggle('hide', mode !== 'awake');
+  $('bgAngry').classList.toggle('hide', mode !== 'angry');
+}
+
+// Granny: sleeps, wakes every 1–4 s for a short glance
+const WAKE_GAP = [1000, 4000], WAKE_LEN = [1200, 2000]; // ms; tune difficulty here
+function scheduleWake() {
+  later(rnd(...WAKE_GAP), () => {
+    if (state !== 'idle' && state !== 'prep') return;
+    awake = true; setGranny('awake');
+    if (state === 'prep') return lose();
+    later(rnd(...WAKE_LEN), () => {
+      if (state !== 'idle') return; // caught the cat crouching: stay awake until the throw
+      awake = false; setGranny('sleep'); scheduleWake();
+    });
+  });
+}
+
+// Cat idle: glances between us and the tree
+function catIdle(look) {
+  if (state !== 'idle') return;
+  pose(look ? 'look' : 'front');
+  later(rnd(900, 2400), () => catIdle(!look));
+}
+
+function reset() {
+  clearAll();
+  state = 'idle'; awake = false;
+  setGranny('sleep');
+  for (const el of [cat, tree, tilt, fallen, book, stage]) el.getAnimations().forEach(a => a.cancel());
+  for (const el of [cat, tree, tilt, fallen, book]) el.className = '';
+  tilt.classList.add('gone'); fallen.classList.add('gone'); book.classList.add('gone');
+  msg.className = ''; msg.innerHTML = ''; hint.style.opacity = 1;
+  stopAll(); tick(true);
+  catIdle(false); scheduleWake();
+}
+
+function prep() {
+  state = 'prep'; hint.style.opacity = 0;
+  cat.className = 'crouch';
+  let f = 0;
+  const swap = () => { if (state !== 'prep') return; pose(f++ % 2 ? 'crouch2' : 'crouch1'); later(350, swap); };
+  swap();
+  // tapped while granny is already awake: she notices once the cat starts crouching
+  if (awake) return later(500, () => { if (state === 'prep') lose(); });
+  later(rnd(2000, 3000), () => { if (state === 'prep') jump(); });
+}
+
+function jump() {
+  state = 'jump';
+  cat.className = ''; pose('jump');
+  const s = POSES.jump;
+  cat.animate([
+    { left: s.x + 'cqw', top: s.y + 'cqw', transform: 'rotate(8deg)' },
+    { left: '22cqw', top: '58cqw', transform: 'rotate(-6deg)', offset: .65 },
+    { left: JUMP_END.x + 'cqw', top: JUMP_END.y + 'cqw', transform: 'rotate(0deg)' }
+  ], { duration: 600, easing: 'ease-out', fill: 'forwards' }).onfinish = () => {
+    play('jingle'); // claws in: ornaments ring
+    cat.classList.add('gone'); tree.classList.add('gone'); tilt.classList.remove('gone');
+    // tree_tilt2 is drawn leaning 22° right: start upright, wobble, then topple right onto the floor
+    tilt.animate([
+      { transform: 'rotate(-22deg)' }, { transform: 'rotate(-27deg)', offset: .12 },
+      { transform: 'rotate(-14deg)', offset: .28 }, { transform: 'rotate(-20deg)', offset: .4 },
+      { transform: 'rotate(68deg)' }
+    ], { duration: 1500, easing: 'ease-in', fill: 'forwards' }).onfinish = () => {
+      tilt.classList.add('gone'); fallen.classList.remove('gone');
+      fallen.animate([{ transform: 'translateY(-3cqw)' }, { transform: 'translateY(1cqw)' }, { transform: 'none' }],
+                     { duration: 300, easing: 'ease-out' });
+      stage.animate([{ transform: 'translate(0,0)' }, { transform: 'translate(-1%,1%)' },
+                     { transform: 'translate(1%,-1%)' }, { transform: 'none' }], { duration: 300 });
+      win();
+    };
+  };
+}
+
+function win() {
+  state = 'win';
+  tick(false); chimesNode = play('chimes');
+  msg.innerHTML = 'С новым годом!<small>тапни, чтобы сыграть снова</small>';
+  msg.className = 'show';
+}
+
+function lose() {
+  state = 'lose';
+  clearAll(); tick(false);
+  setGranny('angry');
+  later(300, throwBook);
+}
+
+function throwBook() {
+  book.classList.remove('gone');
+  // from granny's raised hand straight at the cat's head
+  book.animate([
+    { transform: 'translate(0,0) rotate(0deg) scale(.7)' },
+    { transform: 'translate(-20cqw,82cqw) rotate(-540deg) scale(1)' }
+  ], { duration: 550, easing: 'cubic-bezier(.3,0,.8,.6)', fill: 'forwards' }).onfinish = () => {
+    play('meow'); // book hits the cat
+    book.animate([{ transform: 'translate(-20cqw,82cqw) rotate(-540deg)' },
+                  { transform: 'translate(-50cqw,110cqw) rotate(-700deg)', opacity: 0 }],
+                 { duration: 400, fill: 'forwards' });
+    cat.className = ''; pose('run');
+    cat.animate([{ transform: 'translateX(0)' }, { transform: 'translateX(80cqw)' }],
+                { duration: 600, easing: 'ease-in', fill: 'forwards' });
+    later(700, () => {
+      msg.innerHTML = 'Попробуйте ещё раз<small>тапни, чтобы начать заново</small>';
+      msg.className = 'show';
+    });
+  };
+}
+
+stage.addEventListener('pointerdown', () => {
+  initAudio(); // browsers allow sound only after a user gesture
+  if (state === 'intro') reset();
+  else if (state === 'idle') prep();
+  else if ((state === 'win' || state === 'lose') && msg.classList.contains('show')) reset();
+});
+
+// Intro: first tap unlocks sound and starts the game (otherwise the first tap would launch the cat silently)
+setGranny('sleep'); pose('front');
+msg.innerHTML = 'Кот и ёлка<small>тапни, чтобы начать 🔊</small>'; msg.className = 'show';
+hint.style.opacity = 0;
+</script>
+</body>
+</html>
